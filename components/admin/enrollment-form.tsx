@@ -275,6 +275,8 @@ export function EnrollmentForm({
                 className="field-input"
                 value={age}
                 onChange={(e) => setAge(e.target.value)}
+                // page scroll over a focused number input silently changes it
+                onWheel={(e) => e.currentTarget.blur()}
               />
             </div>
             <div>

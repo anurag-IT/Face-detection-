@@ -407,7 +407,8 @@ export function Scanner({ operatorId }: { operatorId: string }) {
           {modelStatus === 'loading' ? (
             <span className="flex items-center gap-2">
               <span className="h-2 w-2 rounded-full bg-signal-cyan animate-pulse" />
-              Loading recognition models…
+              Loading recognition models… (first visit can take ~30s while the
+              engine downloads)
             </span>
           ) : (
             <>

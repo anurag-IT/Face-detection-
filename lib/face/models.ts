@@ -32,10 +32,18 @@ export async function loadModels(): Promise<void> {
 
   loadPromise = (async () => {
     const faceapi = await getFaceApi();
-    await Promise.all([
-      faceapi.nets.tinyFaceDetector.loadFromUri(MODEL_URL),
-      faceapi.nets.faceLandmark68Net.loadFromUri(MODEL_URL),
-      faceapi.nets.faceRecognitionNet.loadFromUri(MODEL_URL),
+    // Fail loud instead of hanging forever if a model fetch stalls
+    // (slow network, missing /public/models files, etc.).
+    const timeout = new Promise<never>((_, reject) =>
+      setTimeout(() => reject(new Error('model load timed out')), 90_000)
+    );
+    await Promise.race([
+      Promise.all([
+        faceapi.nets.tinyFaceDetector.loadFromUri(MODEL_URL),
+        faceapi.nets.faceLandmark68Net.loadFromUri(MODEL_URL),
+        faceapi.nets.faceRecognitionNet.loadFromUri(MODEL_URL),
+      ]),
+      timeout,
     ]);
     loaded = true;
   })();

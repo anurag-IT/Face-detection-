@@ -2,15 +2,20 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { getSupabaseBrowser } from '@/lib/supabase/client';
-import { getFaceApi, liveDetectorOptions } from '@/lib/face/models';
+import { getFaceApi, liveDetectorOptions, warmupDetector } from '@/lib/face/models';
 import { useFaceModels } from '@/lib/face/use-models';
 import { bestMatch, DEFAULT_THRESHOLD, type WatchlistCandidate } from '@/lib/face/match';
 import { captureVideoFrame } from '@/lib/face/image';
 import type { FaceSample, Priority, WatchlistEntry } from '@/lib/supabase/types';
 import { MatchBulletin, type BulletinData } from './match-bulletin';
 
-// ~7 fps detection cadence on mobile; RAF fires faster but we skip frames.
-const DETECT_INTERVAL_MS = 140;
+// Pause between detection passes, measured from the END of the previous pass so
+// the phone's main thread always gets breathing room (this is what keeps the UI
+// from lagging). Shorter when a face is on screen, longer while idle-scanning.
+const ACTIVE_GAP_MS = 120;
+const IDLE_GAP_MS = 350;
+// Show a "no face" hint after this long without any detection.
+const NO_FACE_HINT_MS = 4000;
 // Same person can't re-fire an alert more often than this.
 const REFIRE_MS = 6000;
 
@@ -71,10 +76,9 @@ export function Scanner({ operatorId }: { operatorId: string }) {
   const videoRef = useRef<HTMLVideoElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const streamRef = useRef<MediaStream | null>(null);
-  const rafRef = useRef<number>(0);
+  const timerRef = useRef<number>(0);
   const runningRef = useRef(false);
-  const busyRef = useRef(false);
-  const lastDetectRef = useRef(0);
+  const lastFaceAtRef = useRef(0);
   const lastFiredRef = useRef<Map<string, number>>(new Map());
   const thresholdRef = useRef(DEFAULT_THRESHOLD);
   const candidatesRef = useRef<WatchlistCandidate[]>([]);
@@ -89,6 +93,7 @@ export function Scanner({ operatorId }: { operatorId: string }) {
   const [message, setMessage] = useState<string | null>(null);
   const [bulletin, setBulletin] = useState<BulletinData | null>(null);
   const [log, setLog] = useState<LogEntry[]>([]);
+  const [noFaceHint, setNoFaceHint] = useState(false);
 
   thresholdRef.current = threshold;
   facingRef.current = facing;
@@ -162,9 +167,9 @@ export function Scanner({ operatorId }: { operatorId: string }) {
 
       if (audioCtxRef.current) playAlertBeep(audioCtxRef.current);
 
-      const gps = await getGpsFix();
-
-      setBulletin({
+      // Show the bulletin instantly; the GPS fix fills in when it arrives so a
+      // slow satellite lock never delays the alert.
+      const bulletinBase: BulletinData = {
         name: person.name,
         crime: person.crime,
         firNumber: person.fir_number,
@@ -172,16 +177,24 @@ export function Scanner({ operatorId }: { operatorId: string }) {
         mugUrl: person.mug_url,
         confidence,
         at,
-        lat: gps?.lat ?? null,
-        lng: gps?.lng ?? null,
+        lat: null,
+        lng: null,
         frameUrl: frameObjectUrl,
-      });
+      };
+      setBulletin(bulletinBase);
       setLog((prev) =>
         [
           { id: logId, name: person.name, confidence, at, upload: 'pending' as const },
           ...prev,
         ].slice(0, 30)
       );
+
+      const gps = await getGpsFix();
+      if (gps) {
+        setBulletin((prev) =>
+          prev && prev.at === at ? { ...prev, lat: gps.lat, lng: gps.lng } : prev
+        );
+      }
 
       // Persist: upload frame, then insert the detection row.
       try {
@@ -222,17 +235,18 @@ export function Scanner({ operatorId }: { operatorId: string }) {
   );
 
   // ------------------------------------------------------------------ loop
-  const detectFrame = useCallback(async () => {
+  /** One detection pass. Returns true when at least one face was in frame. */
+  const detectFrame = useCallback(async (): Promise<boolean> => {
     const video = videoRef.current;
     const canvas = canvasRef.current;
-    if (!video || !canvas || video.videoWidth === 0) return;
+    if (!video || !canvas || video.videoWidth === 0 || video.paused) return false;
 
     const faceapi = await getFaceApi();
     const opts = await liveDetectorOptions();
-    const results = await faceapi
-      .detectAllFaces(video, opts)
-      .withFaceLandmarks()
-      .withFaceDescriptors();
+
+    // Stage 1 — cheap presence check (detector only). While nobody is in
+    // frame this is all that runs, which keeps the phone cool and smooth.
+    const boxesOnly = await faceapi.detectAllFaces(video, opts);
 
     // Canvas internal size mirrors the native video size so box coordinates
     // map 1:1; CSS stretches both identically.
@@ -241,7 +255,19 @@ export function Scanner({ operatorId }: { operatorId: string }) {
       canvas.height = video.videoHeight;
     }
     const ctx = canvas.getContext('2d');
-    if (!ctx) return;
+    if (!ctx) return false;
+
+    if (boxesOnly.length === 0) {
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      return false;
+    }
+
+    // Stage 2 — full recognition (landmarks + descriptors), only when needed.
+    const results = await faceapi
+      .detectAllFaces(video, opts)
+      .withFaceLandmarks()
+      .withFaceDescriptors();
+
     ctx.clearRect(0, 0, canvas.width, canvas.height);
 
     const now = performance.now();
@@ -276,32 +302,40 @@ export function Scanner({ operatorId }: { operatorId: string }) {
         }
       }
     }
+    return results.length > 0;
   }, [handleMatch]);
 
+  // Self-pacing loop: the gap is measured from the END of each pass, so
+  // inference can never saturate the main thread back-to-back.
   const loop = useCallback(() => {
     if (!runningRef.current) return;
-    rafRef.current = requestAnimationFrame(loop);
-
-    const now = performance.now();
-    if (busyRef.current || now - lastDetectRef.current < DETECT_INTERVAL_MS) return;
-    lastDetectRef.current = now;
-    busyRef.current = true;
     detectFrame()
-      .catch(() => {})
-      .finally(() => {
-        busyRef.current = false;
+      .then((sawFace) => {
+        const now = performance.now();
+        if (sawFace) lastFaceAtRef.current = now;
+        setNoFaceHint(now - lastFaceAtRef.current > NO_FACE_HINT_MS);
+        return sawFace;
+      })
+      .catch(() => false)
+      .then((sawFace) => {
+        if (!runningRef.current) return;
+        timerRef.current = window.setTimeout(
+          loop,
+          sawFace ? ACTIVE_GAP_MS : IDLE_GAP_MS
+        );
       });
   }, [detectFrame]);
 
   // ---------------------------------------------------------------- camera
   const stopCamera = useCallback(() => {
     runningRef.current = false;
-    cancelAnimationFrame(rafRef.current);
+    window.clearTimeout(timerRef.current);
     streamRef.current?.getTracks().forEach((t) => t.stop());
     streamRef.current = null;
     if (videoRef.current) videoRef.current.srcObject = null;
     const canvas = canvasRef.current;
     canvas?.getContext('2d')?.clearRect(0, 0, canvas.width, canvas.height);
+    setNoFaceHint(false);
     setCamera('idle');
   }, []);
 
@@ -336,9 +370,14 @@ export function Scanner({ operatorId }: { operatorId: string }) {
       }
 
       // AudioContext must be created inside the user gesture.
+      // (webkit prefix covers older iOS Safari)
       if (!audioCtxRef.current) {
         try {
-          audioCtxRef.current = new AudioContext();
+          const AC =
+            window.AudioContext ??
+            (window as unknown as { webkitAudioContext: typeof AudioContext })
+              .webkitAudioContext;
+          audioCtxRef.current = new AC();
         } catch {
           /* no audio — non-fatal */
         }
@@ -347,13 +386,17 @@ export function Scanner({ operatorId }: { operatorId: string }) {
 
       // Warm the GPS so the per-match fix resolves fast from cache.
       void getGpsFix(8000);
+      // Compile TF.js GPU shaders before the first real frame.
+      void warmupDetector();
 
       try {
+        // 640x480 is plenty: the detector downscales to 320px anyway, and the
+        // smaller stream keeps low-end phones smooth.
         const stream = await navigator.mediaDevices.getUserMedia({
           video: {
             facingMode,
-            width: { ideal: 1280 },
-            height: { ideal: 720 },
+            width: { ideal: 640 },
+            height: { ideal: 480 },
           },
           audio: false,
         });
@@ -364,8 +407,8 @@ export function Scanner({ operatorId }: { operatorId: string }) {
 
         setCamera('on');
         runningRef.current = true;
-        lastDetectRef.current = 0;
-        rafRef.current = requestAnimationFrame(loop);
+        lastFaceAtRef.current = performance.now();
+        timerRef.current = window.setTimeout(loop, 50);
       } catch (err) {
         const denied =
           err instanceof DOMException &&
@@ -440,6 +483,12 @@ export function Scanner({ operatorId }: { operatorId: string }) {
             <div className="pointer-events-none absolute inset-0 overflow-hidden">
               <div className="h-1/3 w-full bg-gradient-to-b from-signal-cyan/10 to-transparent animate-scanline" />
             </div>
+          )}
+
+          {camera === 'on' && noFaceHint && (
+            <p className="pointer-events-none absolute bottom-2 inset-x-0 text-center text-[11px] text-signal-amber bg-console-bg/70 py-1.5">
+              No face in frame — move closer, hold steady, improve lighting
+            </p>
           )}
 
           {camera !== 'on' && (

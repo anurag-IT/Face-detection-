@@ -61,16 +61,49 @@ export function modelsReady(): boolean {
   return loaded;
 }
 
+let enrollOpts: InstanceType<FaceApiModule['TinyFaceDetectorOptions']> | null = null;
+let liveOpts: InstanceType<FaceApiModule['TinyFaceDetectorOptions']> | null = null;
+
 /** Detector options tuned for still enrollment photos (accuracy over speed). */
 export async function enrollmentDetectorOptions() {
   const faceapi = await getFaceApi();
-  return new faceapi.TinyFaceDetectorOptions({ inputSize: 416, scoreThreshold: 0.5 });
+  enrollOpts ??= new faceapi.TinyFaceDetectorOptions({
+    inputSize: 416,
+    scoreThreshold: 0.5,
+  });
+  return enrollOpts;
 }
 
-/** Detector options tuned for the live mobile camera loop (speed over accuracy). */
+/**
+ * Detector options tuned for the live mobile camera loop. Lower score threshold
+ * than enrollment so far/small faces on the rear camera still get picked up —
+ * the recognition distance threshold is what protects against false alerts.
+ */
 export async function liveDetectorOptions() {
   const faceapi = await getFaceApi();
-  return new faceapi.TinyFaceDetectorOptions({ inputSize: 320, scoreThreshold: 0.5 });
+  liveOpts ??= new faceapi.TinyFaceDetectorOptions({
+    inputSize: 320,
+    scoreThreshold: 0.35,
+  });
+  return liveOpts;
+}
+
+/**
+ * Run one throwaway detection so TF.js compiles its GPU shaders before the
+ * real loop starts — avoids a multi-second freeze on the first camera frame.
+ */
+export async function warmupDetector(): Promise<void> {
+  try {
+    const faceapi = await getFaceApi();
+    const opts = await liveDetectorOptions();
+    const canvas = document.createElement('canvas');
+    canvas.width = 320;
+    canvas.height = 240;
+    canvas.getContext('2d')?.fillRect(0, 0, 320, 240);
+    await faceapi.detectAllFaces(canvas, opts);
+  } catch {
+    // warmup is best-effort
+  }
 }
 
 /**

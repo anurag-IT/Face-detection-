@@ -1,0 +1,19 @@
+{
+  "name": "SENTINEL",
+  "short_name": "SENTINEL",
+  "description": "Facial-recognition watchlist operations console (demo).",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#070a0f",
+  "theme_color": "#070a0f",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

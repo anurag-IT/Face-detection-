@@ -1,0 +1,89 @@
+'use client';
+
+// Browser-only face-api wrapper. All entry points dynamic-import the library so
+// nothing touches TensorFlow.js during SSR. Models are served from /public/models
+// (populated by `npm run download-models`).
+
+import type * as FaceApi from '@vladmandic/face-api';
+
+const MODEL_URL = '/models';
+
+let faceApiPromise: Promise<typeof FaceApi> | null = null;
+let loadPromise: Promise<void> | null = null;
+let loaded = false;
+
+export type FaceApiModule = typeof FaceApi;
+
+/** Lazily import the face-api module (client-side only). */
+export async function getFaceApi(): Promise<FaceApiModule> {
+  if (typeof window === 'undefined') {
+    throw new Error('face-api can only run in the browser');
+  }
+  if (!faceApiPromise) {
+    faceApiPromise = import('@vladmandic/face-api');
+  }
+  return faceApiPromise;
+}
+
+/** Load the 3 nets SENTINEL needs. Idempotent; safe to call from many places. */
+export async function loadModels(): Promise<void> {
+  if (loaded) return;
+  if (loadPromise) return loadPromise;
+
+  loadPromise = (async () => {
+    const faceapi = await getFaceApi();
+    await Promise.all([
+      faceapi.nets.tinyFaceDetector.loadFromUri(MODEL_URL),
+      faceapi.nets.faceLandmark68Net.loadFromUri(MODEL_URL),
+      faceapi.nets.faceRecognitionNet.loadFromUri(MODEL_URL),
+    ]);
+    loaded = true;
+  })();
+
+  try {
+    await loadPromise;
+  } catch (err) {
+    // allow a later retry
+    loadPromise = null;
+    throw err;
+  }
+}
+
+export function modelsReady(): boolean {
+  return loaded;
+}
+
+/** Detector options tuned for still enrollment photos (accuracy over speed). */
+export async function enrollmentDetectorOptions() {
+  const faceapi = await getFaceApi();
+  return new faceapi.TinyFaceDetectorOptions({ inputSize: 416, scoreThreshold: 0.5 });
+}
+
+/** Detector options tuned for the live mobile camera loop (speed over accuracy). */
+export async function liveDetectorOptions() {
+  const faceapi = await getFaceApi();
+  return new faceapi.TinyFaceDetectorOptions({ inputSize: 320, scoreThreshold: 0.5 });
+}
+
+/**
+ * Detect exactly one face in a still image element and return its 128-d descriptor.
+ * Returns { status: 'ok', descriptor } | { status: 'none' } | { status: 'multiple', count }.
+ */
+export async function describeSingleFace(
+  input: HTMLImageElement | HTMLCanvasElement
+): Promise<
+  | { status: 'ok'; descriptor: number[] }
+  | { status: 'none' }
+  | { status: 'multiple'; count: number }
+> {
+  const faceapi = await getFaceApi();
+  const opts = await enrollmentDetectorOptions();
+  const results = await faceapi
+    .detectAllFaces(input, opts)
+    .withFaceLandmarks()
+    .withFaceDescriptors();
+
+  if (results.length === 0) return { status: 'none' };
+  if (results.length > 1) return { status: 'multiple', count: results.length };
+  return { status: 'ok', descriptor: Array.from(results[0].descriptor) };
+}

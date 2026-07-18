@@ -1,0 +1,41 @@
+# dependencies
+/node_modules
+/.pnp
+.pnp.js
+
+# next.js
+/.next/
+/out/
+next-env.d.ts
+
+# production
+/build
+
+# misc
+.DS_Store
+*.pem
+
+# debug
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
+# local env files
+.env
+.env.local
+.env*.local
+
+# editor / local tooling
+.claude/
+.vscode/
+
+# vercel
+.vercel
+
+# typescript
+*.tsbuildinfo
+
+# downloaded face-api models (regenerate with `npm run download-models`)
+/public/models/*.bin
+/public/models/*-shard*
+/public/models/*-weights_manifest.json

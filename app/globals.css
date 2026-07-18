@@ -1,0 +1,60 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  color-scheme: dark;
+}
+
+html,
+body {
+  background-color: #070a0f;
+  color: #dbe4ee;
+  -webkit-font-smoothing: antialiased;
+}
+
+body {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
+/* Subtle grid backdrop for the ops-console feel */
+.console-grid {
+  background-image:
+    linear-gradient(rgba(34, 224, 255, 0.04) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(34, 224, 255, 0.04) 1px, transparent 1px);
+  background-size: 32px 32px;
+}
+
+@layer components {
+  .btn {
+    @apply inline-flex items-center justify-center gap-2 rounded-md px-4 py-2.5
+      text-sm font-semibold uppercase tracking-wider transition
+      disabled:cursor-not-allowed disabled:opacity-40;
+  }
+  .btn-primary {
+    @apply btn bg-signal-cyan/15 text-signal-cyan border border-signal-cyan/40
+      hover:bg-signal-cyan/25;
+  }
+  .btn-danger {
+    @apply btn bg-signal-red/15 text-signal-red border border-signal-red/40
+      hover:bg-signal-red/25;
+  }
+  .btn-ghost {
+    @apply btn border border-console-border text-console-muted hover:text-white
+      hover:border-white/30;
+  }
+  .panel {
+    @apply rounded-lg border border-console-border bg-console-panel;
+  }
+  .field-label {
+    @apply block text-xs font-semibold uppercase tracking-wider text-console-muted mb-1.5;
+  }
+  .field-input {
+    @apply w-full rounded-md border border-console-border bg-console-bg px-3 py-2.5
+      text-sm text-white placeholder:text-console-muted/60
+      focus:border-signal-cyan/60 focus:outline-none focus:ring-1 focus:ring-signal-cyan/40;
+  }
+  .tag {
+    @apply inline-flex items-center rounded px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider;
+  }
+}
